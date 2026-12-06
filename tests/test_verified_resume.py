@@ -108,6 +108,10 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
             if mode == "initial" and state.global_step == 2:
                 control.should_training_stop = True
 
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            if logs is not None and "loss" in logs:
+                observations[-1]["losses"].append(logs["loss"])
+
     def real_setup(self, dataset):
         setup(self, dataset)
         self.trainer.add_callback(Observe())
@@ -115,7 +119,10 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
 
         def record(model, inputs, *args, **kwargs):
             observations[-1]["batches"].append(
-                inputs["input_ids"].detach().cpu().tolist()
+                {
+                    "input_ids": inputs["input_ids"].detach().cpu().tolist(),
+                    "labels": inputs["labels"].detach().cpu().tolist(),
+                }
             )
             return compute(model, inputs, *args, **kwargs)
 
@@ -138,6 +145,9 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     ):
         arms = [
             # (mode, verified, rows, train_file, resume)
+            # The uninterrupted control runs first: its steps 3-4 are what a
+            # resumed run must reproduce, batch for batch and loss for loss.
+            ("uninterrupted", False, original_rows, "train.jsonl", None),
             ("initial", True, original_rows, "train.jsonl", None),
             ("same-data", True, original_rows, "train.jsonl", "out/checkpoint-2"),
             ("changed-data", True, None, "train.jsonl", "out/checkpoint-2"),
@@ -165,7 +175,7 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
                 (tmp_path / "out" / "checkpoint-2" / "effective_data_identity.json").unlink()
             write_rows(rows, train_file)
             write_config(verified=verified, train_file=train_file)
-            observations.append({"case": mode, "steps": [], "batches": []})
+            observations.append({"case": mode, "steps": [], "batches": [], "losses": []})
             args = ["train", "--config", "soup.yaml", "--yes"]
             if resume is not None:
                 args += ["--resume", resume]
@@ -209,6 +219,17 @@ def test_verified_resume_cli_probe(tmp_path, monkeypatch):
     assert same["exit_code"] == 0, same["output"]
     assert same["steps"] == [3, 4]
     assert "Verified resume:" in same["output"]
+
+    # Uninterrupted and resumed runs agree on the rows, the masks and the
+    # losses for updates 3-4: the identity check disturbed neither the
+    # sampler nor the dropout RNG, and the resume is an exact continuation.
+    uninterrupted = runs["uninterrupted"]
+    assert uninterrupted["exit_code"] == 0, uninterrupted["output"]
+    assert uninterrupted["steps"] == [1, 2, 3, 4]
+    assert same["batches"] == uninterrupted["batches"][2:]
+    assert same["losses"] == pytest.approx(
+        uninterrupted["losses"][2:], rel=1e-6, abs=1e-9
+    )
 
     # Changed content with the same count/path is refused before update 3,
     # and the refusal names the changed component.
