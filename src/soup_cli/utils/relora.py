@@ -485,10 +485,12 @@ class _ReLoRACallback_body:  # type: ignore[misc]  # noqa: N801
         Called before the Trainer runs (see ``prepare_relora_checkpoint``):
         the manifest and the saved callback entry must both match this run's
         policy, and the saved base and adapter weights must match this
-        model's LoRA layout, or the run refuses before any update. Restores
-        the accumulated base weights and the current adapter in place (so
-        the optimizer keeps its parameter objects) and the restart counters
-        on this callback instance.
+        model's LoRA layout, or the run refuses before any update. Both
+        weight files are validated before either is applied, so a failed
+        restore leaves the model untouched. Restores the accumulated base
+        weights and the current adapter in place (so the optimizer keeps
+        its parameter objects) and the restart counters on this callback
+        instance.
         """
         if checkpoint_dir is None:
             return
@@ -499,6 +501,7 @@ class _ReLoRACallback_body:  # type: ignore[misc]  # noqa: N801
             restore_relora_adapter,
             restore_relora_base,
             validate_relora_manifest,
+            validate_relora_restore,
         )
 
         if self.policy is None:
@@ -508,6 +511,7 @@ class _ReLoRACallback_body:  # type: ignore[misc]  # noqa: N801
         manifest = read_relora_manifest(checkpoint_dir)
         validate_relora_manifest(manifest, asdict(self.policy), checkpoint_dir)
         saved = read_relora_callback_state(checkpoint_dir, asdict(self.policy))
+        validate_relora_restore(model, checkpoint_dir, manifest)
         restore_relora_base(model, checkpoint_dir, manifest)
         restore_relora_adapter(model, checkpoint_dir, manifest)
         self.fire_count = int(saved["fire_count"])

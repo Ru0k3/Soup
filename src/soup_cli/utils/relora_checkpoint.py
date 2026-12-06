@@ -413,21 +413,18 @@ def read_relora_callback_state(checkpoint_dir: str, policy: Any) -> dict:
     return attributes
 
 
-def _restore_state_file(
-    model: Any,
+def _load_and_validate_state_file(
     checkpoint_dir: str,
     manifest: dict,
     filename: str,
     section: str,
     layout: dict[str, dict[str, Any]],
     label: str,
-) -> None:
-    """Load one saved weight file into ``model`` in place, after validation.
+) -> dict[str, Any]:
+    """Load one saved weight file and validate keys, shapes and dtypes.
 
     ``label`` is ``"base"`` or ``"adapter"`` for the error messages.
-    ``load_state_dict`` copies into the existing parameters, so the optimizer
-    keeps its parameter objects. Raises before touching the model when the
-    saved keys, shapes or dtypes do not match this model's LoRA layout.
+    Returns the tensors without touching the model.
     """
     from safetensors.torch import load_file
 
@@ -465,7 +462,53 @@ def _restore_state_file(
                 f"ReLoRA {label} weight {key!r} has dtype {tensor.dtype}, "
                 f"expected {expected['dtype']}"
             )
+    return saved
+
+
+def _restore_state_file(
+    model: Any,
+    checkpoint_dir: str,
+    manifest: dict,
+    filename: str,
+    section: str,
+    layout: dict[str, dict[str, Any]],
+    label: str,
+) -> None:
+    """Load one saved weight file into ``model`` in place, after validation.
+
+    ``load_state_dict`` copies into the existing parameters, so the optimizer
+    keeps its parameter objects.
+    """
+    saved = _load_and_validate_state_file(
+        checkpoint_dir, manifest, filename, section, layout, label
+    )
     model.load_state_dict(saved, strict=False)
+
+
+def validate_relora_restore(model: Any, checkpoint_dir: str, manifest: dict) -> None:
+    """Validate both saved weight files against this model's layouts.
+
+    Checks keys, shapes and dtypes without touching the model, so a failed
+    restore leaves it untouched. Call before :func:`restore_relora_base`
+    and :func:`restore_relora_adapter`: restoring the base first and then
+    failing on the adapter would leave the model half-restored.
+    """
+    _load_and_validate_state_file(
+        checkpoint_dir,
+        manifest,
+        RELORA_BASE_FILENAME,
+        "base",
+        relora_base_layout(model),
+        "base",
+    )
+    _load_and_validate_state_file(
+        checkpoint_dir,
+        manifest,
+        RELORA_ADAPTER_FILENAME,
+        "adapter",
+        relora_adapter_layout(model),
+        "adapter",
+    )
 
 
 def restore_relora_base(model: Any, checkpoint_dir: str, manifest: dict) -> None:

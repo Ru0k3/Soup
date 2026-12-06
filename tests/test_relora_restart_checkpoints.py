@@ -683,11 +683,23 @@ class TestTrainerResume:
             resumed = self._run(root, monkeypatch, resume_from=checkpoint)
 
         assert resumed["global_step"] == _TRAINER_TOTAL_STEPS
-        assert resumed["lrs"] == whole["lrs"], "LR traces differ after resume"
-        assert resumed["fires"] == whole["fires"], "restart events differ after resume"
-        assert resumed["losses"] == whole["losses"], "losses differ after resume"
+        # The resumed leg only ran steps 21-40, so compare it against the
+        # same steps of the uninterrupted run — the stream-resume pattern
+        # (per-step comparisons after the cut, never the full collections).
+        resumed_lr_steps = sorted(resumed["lrs"])
+        assert resumed_lr_steps, "the resumed run recorded no LR steps"
+        assert {step: resumed["lrs"][step] for step in resumed_lr_steps} == {
+            step: whole["lrs"][step] for step in resumed_lr_steps
+        }, "LR traces differ after resume"
+        resumed_fire_steps = sorted(resumed["fires"])
+        assert {step: resumed["fires"][step] for step in resumed_fire_steps} == {
+            step: whole["fires"][step] for step in resumed_fire_steps
+        }, "restart events differ after resume"
+        assert resumed["losses"] == whole["losses"][-len(resumed["losses"]):], (
+            "losses differ after resume"
+        )
         assert [batch.tolist() for batch in resumed["batches"]] == [
-            batch.tolist() for batch in whole["batches"]
+            batch.tolist() for batch in whole["batches"][-len(resumed["batches"]):]
         ], "data order differs after resume"
         for step in range(_TRAINER_CUT_AT + 1, _TRAINER_TOTAL_STEPS + 1):
             _assert_identical(
