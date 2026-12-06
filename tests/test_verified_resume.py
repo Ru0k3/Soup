@@ -170,7 +170,13 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
             if resume is not None:
                 args += ["--resume", resume]
             result = CliRunner().invoke(app, args)
-            observations[-1].update(exit_code=result.exit_code, output=result.output)
+            # A refusal raises ValueError out of the wrapper, so its text
+            # lives on the exception (and in the crash bundle), not stdout.
+            observations[-1].update(
+                exit_code=result.exit_code,
+                output=result.output,
+                exception=str(result.exception) if result.exception else "",
+            )
             if result.exception is not None and result.exit_code == 0:
                 raise AssertionError(f"{mode}: exit 0 with exception {result.exception!r}")
             if mode == "initial":
@@ -209,13 +215,13 @@ def test_verified_resume_cli_probe(tmp_path, monkeypatch):
     changed = runs["changed-data"]
     assert changed["exit_code"] != 0
     assert changed["steps"] == []
-    assert "train_rows" in changed["output"]
+    assert "train_rows" in changed["exception"]
 
     # Reordered rows are refused the same way: order is part of the identity.
     reordered = runs["reordered-data"]
     assert reordered["exit_code"] != 0
     assert reordered["steps"] == []
-    assert "train_rows" in reordered["output"]
+    assert "train_rows" in reordered["exception"]
 
     # Identical content at another path is the same data: it resumes.
     moved = runs["moved-path"]
@@ -232,4 +238,4 @@ def test_verified_resume_cli_probe(tmp_path, monkeypatch):
     missing = runs["missing-identity"]
     assert missing["exit_code"] != 0
     assert missing["steps"] == []
-    assert "unverified, not a match" in missing["output"]
+    assert "unverified, not a match" in missing["exception"]
