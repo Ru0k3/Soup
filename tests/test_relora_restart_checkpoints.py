@@ -712,8 +712,11 @@ class TestTrainerResume:
                 whole["optimizer_after"][step],
                 f"optimizer after step {step}",
             )
+            # rng_before is recorded in on_step_begin, so the RNG a resumed
+            # update starts with is rng_before[step - 1] (there is no
+            # on_step_begin for the step after the last one).
             _assert_identical(
-                resumed["rng_before"][step],
-                whole["rng_before"][step],
+                resumed["rng_before"][step - 1],
+                whole["rng_before"][step - 1],
                 f"RNG before step {step}",
             )
