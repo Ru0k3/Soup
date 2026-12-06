@@ -152,9 +152,10 @@ def compute_effective_data_identity(
     ``train_dataset`` and ``eval_dataset`` (``None`` when there is no
     validation split) are the tokenized datasets the trainer will consume.
     ``preparation`` is the settings dict the caller binds (format, max
-    length, masking flags, validation split, seeds). The file path is
-    deliberately not an input: identical content at another path is the same
-    data, and the control for that is a test, not an accident.
+    length, masking flags, validation split, seeds, packing and batch-layout
+    flags). The file path is deliberately not an input: identical content at
+    another path is the same data, and the control for that is a test, not
+    an accident.
     """
     train_digest, train_count = hash_prepared_rows(train_dataset)
     if eval_dataset is None:
@@ -289,6 +290,12 @@ def read_effective_data_identity(directory: str | Path) -> ResumeIdentityRead:
         return _invalid(f"{RESUME_IDENTITY_FILENAME} has no 'identity' digest")
     if not isinstance(manifest.get("rows"), dict):
         return _invalid(f"{RESUME_IDENTITY_FILENAME} has no 'rows' mapping")
+    # The refusal message diffs these summaries with .get, so a non-dict
+    # here would turn a clean refusal into an AttributeError.
+    if not isinstance(manifest.get("preparation"), dict):
+        return _invalid(f"{RESUME_IDENTITY_FILENAME} has no 'preparation' mapping")
+    if not isinstance(manifest.get("tokenizer"), dict):
+        return _invalid(f"{RESUME_IDENTITY_FILENAME} has no 'tokenizer' mapping")
     return ResumeIdentityRead(status=READ_OK, manifest=manifest, detail="ok")
 
 

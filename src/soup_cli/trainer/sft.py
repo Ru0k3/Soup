@@ -252,6 +252,14 @@ def _compute_resume_data_identity(
         "val_split": cfg.data.val_split,
         "seed": getattr(tcfg, "seed", None),
         "data_seed": getattr(tcfg, "data_seed", None),
+        # Packing changes the effective examples per step (TRL sorts rows
+        # longest-first into bins; multipack's FFD sampler owns the
+        # dataloader; prefix trees change the batch layout), so a resume
+        # across a packing change is not an exact continuation even when
+        # the rows match. Bind the layout flags, not just the rows.
+        "packing": bool(getattr(tcfg, "packing", False)),
+        "multipack": bool(getattr(tcfg, "multipack", False)),
+        "prefix_tree": bool(getattr(tcfg, "prefix_tree", False)),
     }
     return compute_effective_data_identity(
         train_dataset=train_ds,

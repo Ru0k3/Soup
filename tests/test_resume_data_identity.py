@@ -116,6 +116,17 @@ def test_preparation_change_is_named():
     assert "preparation.max_length: 64 -> 32" in message
 
 
+def test_packing_change_is_named():
+    # Packing changes the effective examples per step, so it is bound by
+    # the preparation component even when the rows are identical.
+    changed = _manifest(
+        preparation={"format": "alpaca", "max_length": 64, "packing": True}
+    )
+    assert identity.differing_components(_manifest(), changed) == ["preparation"]
+    message = identity.describe_mismatch(_manifest(), changed, checkpoint="ckpt")
+    assert "preparation.packing: None -> True" in message
+
+
 def test_row_counts_are_recorded():
     assert _manifest()["rows"] == {"train": 2, "eval": 0}
 
@@ -181,6 +192,24 @@ def test_non_object_manifest_is_invalid(tmp_path):
     assert read.status == identity.READ_INVALID
 
 
+def test_non_dict_preparation_is_invalid(tmp_path):
+    # The refusal message diffs the preparation summary with .get: a
+    # non-dict here used to crash the refusal with AttributeError.
+    manifest = _manifest()
+    manifest["preparation"] = "not-a-mapping"
+    identity.write_effective_data_identity(tmp_path, manifest)
+    read = identity.read_effective_data_identity(tmp_path)
+    assert read.status == identity.READ_INVALID
+
+
+def test_non_dict_tokenizer_summary_is_invalid(tmp_path):
+    manifest = _manifest()
+    manifest["tokenizer"] = ["not-a-mapping"]
+    identity.write_effective_data_identity(tmp_path, manifest)
+    read = identity.read_effective_data_identity(tmp_path)
+    assert read.status == identity.READ_INVALID
+
+
 def test_mismatch_message_names_components_and_remedy():
     changed = _manifest(train_dataset=_rows([1, 3, 2], [1, 3, 3, 2]))
     message = identity.describe_mismatch(_manifest(), changed, checkpoint="out/checkpoint-2")
@@ -225,6 +254,68 @@ def test_scope_reason_in_scope_is_none():
     from soup_cli.trainer.sft import resume_identity_scope_reason
 
     assert resume_identity_scope_reason(**_scope_kwargs()) is None
+
+
+def test_compute_binds_packing_flags(monkeypatch):
+    # The wiring test: _compute_resume_data_identity must put the packing
+    # and batch-layout flags into the preparation dict, or the identity
+    # would bless a resume across a packing change as an exact continuation.
+    # datasets is stubbed: only its Dataset class is needed here.
+    import sys
+    import types
+    from types import SimpleNamespace
+
+    class _FakeDataset:
+        column_names = ["input_ids", "labels"]
+
+        def __init__(self, rows):
+            self._rows = rows
+
+        def __iter__(self):
+            return iter(self._rows)
+
+    fake = types.ModuleType("datasets")
+    fake.Dataset = _FakeDataset
+    monkeypatch.setitem(sys.modules, "datasets", fake)
+
+    from soup_cli.trainer.sft import _compute_resume_data_identity
+
+    tokenizer = _FakeTokenizer({"<pad>": 0, "<s>": 1, "</s>": 2, "a": 3, "b": 4})
+    cfg = SimpleNamespace(
+        data=SimpleNamespace(
+            format="alpaca",
+            max_length=64,
+            train_on_responses_only=False,
+            mask_history=False,
+            prompt_strategy=None,
+            val_split=0.0,
+        )
+    )
+
+    def _compute(packing):
+        tcfg = SimpleNamespace(
+            train_on_eot=False,
+            seed=19,
+            data_seed=None,
+            packing=packing,
+            multipack=False,
+            prefix_tree=False,
+        )
+        return _compute_resume_data_identity(
+            _FakeDataset(_rows([1, 3, 2], [1, 4, 2])),
+            None,
+            tokenizer,
+            cfg,
+            tcfg,
+        )
+
+    packed = _compute(True)
+    unpacked = _compute(False)
+    assert packed["preparation"]["packing"] is True
+    assert packed["preparation"]["multipack"] is False
+    assert packed["preparation"]["prefix_tree"] is False
+    assert packed["identity"] != unpacked["identity"]
+    assert identity.differing_components(packed, unpacked) == ["preparation"]
 
 
 @pytest.mark.parametrize(

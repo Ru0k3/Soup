@@ -325,7 +325,8 @@ versioned effective-data identity into each `checkpoint-N` folder and beside the
 final adapter: a digest of the ordered tokenized training and validation rows
 (`input_ids` + `labels` after tokenization, masking and truncation), the
 tokenizer vocabulary and chat template, and the preparation settings (format,
-`max_length`, masking flags, validation split, seeds). The raw-source hash
+`max_length`, masking flags, validation split, seeds, packing and batch-layout
+flags). The raw-source hash
 recorded for provenance is not used for this: it hashes the training file's
 bytes and does not identify the transformed examples.
 
