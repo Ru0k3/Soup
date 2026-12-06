@@ -284,9 +284,22 @@ def _merge_reinit_and_reset(
 def _try_import_callback_bases() -> tuple:
     """Return ``(TrainerCallback, ExportableState)`` without importing at load.
 
-    Falls back to ``object`` for whichever base is unavailable, so the module
-    stays importable (and the callback stays a no-op) without transformers.
+    Both live in ``transformers.trainer_callback`` — the top-level
+    ``transformers`` re-export of ``ExportableState`` is gone in
+    transformers 5, so importing it there silently dropped the base and
+    HF never saved the callback state (#3704). Falls back to ``object``
+    for whichever base is unavailable, so the module stays importable
+    (and the callback stays a no-op) without transformers.
     """
+    try:
+        from transformers.trainer_callback import (  # noqa: PLC0415
+            ExportableState,
+            TrainerCallback,
+        )
+
+        return (TrainerCallback, ExportableState)
+    except Exception:  # noqa: BLE001
+        pass
     bases: list = []
     try:
         from transformers import TrainerCallback  # noqa: PLC0415
@@ -471,10 +484,11 @@ class _ReLoRACallback_body:  # type: ignore[misc]  # noqa: N801
 
         Called before the Trainer runs (see ``prepare_relora_checkpoint``):
         the manifest and the saved callback entry must both match this run's
-        policy, and the saved base weights must match this model's LoRA base
-        layout, or the run refuses before any update. Restores the accumulated
-        base weights in place (so the optimizer keeps its parameter objects)
-        and the restart counters on this callback instance.
+        policy, and the saved base and adapter weights must match this
+        model's LoRA layout, or the run refuses before any update. Restores
+        the accumulated base weights and the current adapter in place (so
+        the optimizer keeps its parameter objects) and the restart counters
+        on this callback instance.
         """
         if checkpoint_dir is None:
             return
@@ -482,6 +496,7 @@ class _ReLoRACallback_body:  # type: ignore[misc]  # noqa: N801
             ReLoRACheckpointError,
             read_relora_callback_state,
             read_relora_manifest,
+            restore_relora_adapter,
             restore_relora_base,
             validate_relora_manifest,
         )
@@ -494,6 +509,7 @@ class _ReLoRACallback_body:  # type: ignore[misc]  # noqa: N801
         validate_relora_manifest(manifest, asdict(self.policy), checkpoint_dir)
         saved = read_relora_callback_state(checkpoint_dir, asdict(self.policy))
         restore_relora_base(model, checkpoint_dir, manifest)
+        restore_relora_adapter(model, checkpoint_dir, manifest)
         self.fire_count = int(saved["fire_count"])
         self._warmup_steps_total = saved["_warmup_steps_total"]
         self._warmup_steps_done = int(saved["_warmup_steps_done"])

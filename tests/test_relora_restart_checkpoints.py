@@ -21,6 +21,7 @@ import pytest
 
 from soup_cli.utils.relora import ReLoRACallback, ReLoRAPolicy
 from soup_cli.utils.relora_checkpoint import (
+    RELORA_ADAPTER_FILENAME,
     RELORA_BASE_FILENAME,
     RELORA_STATE_FILENAME,
     ReLoRACheckpointError,
@@ -39,6 +40,7 @@ def _manifest(**overrides: Any) -> dict:
         "global_step": 20,
         "policy": dict(POLICY),
         "base": {"some.weight": {"shape": [4, 4], "dtype": "torch.float32"}},
+        "adapter": {"some.lora_A": {"shape": [2, 4], "dtype": "torch.float32"}},
     }
     manifest.update(overrides)
     return manifest
@@ -134,6 +136,10 @@ class TestManifestGate:
     def test_manifest_without_base_refuses(self, tmp_path: Path) -> None:
         with pytest.raises(ReLoRACheckpointError, match="no base weights"):
             validate_relora_manifest(_manifest(base={}), POLICY, str(tmp_path))
+
+    def test_manifest_without_adapter_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(ReLoRACheckpointError, match="no adapter weights"):
+            validate_relora_manifest(_manifest(adapter={}), POLICY, str(tmp_path))
 
     def test_corrupt_manifest_refuses(self, tmp_path: Path) -> None:
         (tmp_path / RELORA_STATE_FILENAME).write_text("{not json", encoding="utf-8")
@@ -309,6 +315,7 @@ class TestBundleRoundTrip:
         checkpoint = tmp_path / "checkpoint-21"
         _save_bundle(env, checkpoint, 21)
         assert (checkpoint / RELORA_BASE_FILENAME).exists()
+        assert (checkpoint / RELORA_ADAPTER_FILENAME).exists()
         assert (checkpoint / RELORA_STATE_FILENAME).exists()
 
         fresh = _build_toy()
@@ -340,6 +347,25 @@ class TestBundleRoundTrip:
         }
         (checkpoint / RELORA_BASE_FILENAME).unlink()  # corrupt the bundle
         with pytest.raises(ReLoRACheckpointError, match="missing its base weights"):
+            fresh["callback"].prepare_checkpoint(fresh["model"], str(checkpoint))
+        _assert_state_dicts_equal(
+            fresh["model"].state_dict(), before, "model after a refused restore"
+        )
+
+    def test_missing_adapter_file_refuses(self, tmp_path: Path) -> None:
+        _requires_torch_and_peft()
+        env = _build_toy()
+        for step in range(1, 21):
+            _toy_step(env, step)
+        checkpoint = tmp_path / "checkpoint-20"
+        _save_bundle(env, checkpoint, 20)
+
+        fresh = _build_toy()
+        before = {
+            key: value.clone() for key, value in fresh["model"].state_dict().items()
+        }
+        (checkpoint / RELORA_ADAPTER_FILENAME).unlink()  # corrupt the bundle
+        with pytest.raises(ReLoRACheckpointError, match="missing its adapter weights"):
             fresh["callback"].prepare_checkpoint(fresh["model"], str(checkpoint))
         _assert_state_dicts_equal(
             fresh["model"].state_dict(), before, "model after a refused restore"

@@ -8,7 +8,11 @@ HF ``checkpoint-N`` directory:
 
 * ``relora_base.safetensors`` — the accumulated base weights of the LoRA
   modules (the rest of the base is unchanged from the run's base model).
-* ``relora_state.json`` — a versioned manifest (policy, step, base layout).
+* ``relora_adapter.safetensors`` — the current adapter factors. A restart
+  re-initializes them with fresh random draws, so the values at a
+  checkpoint exist nowhere else; without them a resumed run restarts
+  from the initial factors and diverges.
+* ``relora_state.json`` — a versioned manifest (policy, step, layouts).
 * the HF files themselves — the adapter, optimizer/scheduler state, RNG and
   ``trainer_state.json``, which carries the callback state via the
   ``ExportableState`` mechanism (see :class:`soup_cli.utils.relora.ReLoRACallback`).
@@ -28,6 +32,7 @@ RELORA_STATE_VERSION = 1
 RELORA_STATE_FORMAT = "soup-relora-training-state"
 RELORA_STATE_FILENAME = "relora_state.json"
 RELORA_BASE_FILENAME = "relora_base.safetensors"
+RELORA_ADAPTER_FILENAME = "relora_adapter.safetensors"
 
 
 class ReLoRACheckpointError(ValueError):
@@ -99,6 +104,60 @@ def relora_base_state(model: Any) -> dict[str, Any]:
     }
 
 
+def _adapter_weight_items(model: Any) -> Any:
+    """``(state-dict name, adapter weight)`` for each LoRA module's A/B factors.
+
+    Matching is by parameter identity, as in :func:`_base_weight_items`.
+    """
+    from soup_cli.utils.relora import _iter_lora_modules, _resolve_lora_weight
+
+    names = {id(param): name for name, param in model.named_parameters()}
+    for module, adapter in _iter_lora_modules(model):
+        for attr in ("lora_A", "lora_B"):
+            try:
+                weight = _resolve_lora_weight(module, attr, adapter)
+            except RuntimeError as exc:
+                raise ReLoRACheckpointError(
+                    f"ReLoRA adapter weight {attr} on "
+                    f"{type(module).__name__} cannot be checkpointed: {exc}"
+                ) from exc
+            name = names.get(id(weight))
+            if name is None:
+                raise ReLoRACheckpointError(
+                    "ReLoRA adapter weight on "
+                    f"{type(module).__name__} has no parameter name; "
+                    "it cannot be checkpointed"
+                )
+            yield name, weight
+
+
+def relora_adapter_layout(model: Any) -> dict[str, dict[str, Any]]:
+    """The LoRA modules' adapter weights, keyed by state-dict name."""
+    return {
+        name: {"shape": [int(dim) for dim in weight.shape], "dtype": str(weight.dtype)}
+        for name, weight in _adapter_weight_items(model)
+    }
+
+
+def relora_adapter_state(model: Any) -> dict[str, Any]:
+    """The LoRA modules' adapter weights as detached CPU tensors, keyed by name.
+
+    Cloned: a checkpoint must not alias the live model.
+    """
+    return {
+        name: weight.detach().to("cpu").contiguous().clone()
+        for name, weight in _adapter_weight_items(model)
+    }
+
+
+def _layout_entries(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """A saved weight dict as manifest entries (shape and dtype per key)."""
+    return {
+        key: {"shape": [int(dim) for dim in tensor.shape], "dtype": str(tensor.dtype)}
+        for key, tensor in state.items()
+    }
+
+
 def _atomic_write_bytes(path: str, data: bytes) -> None:
     tmp = path + ".tmp"
     with open(tmp, "wb") as handle:
@@ -109,7 +168,7 @@ def _atomic_write_bytes(path: str, data: bytes) -> None:
 def save_relora_training_state(
     model: Any, callback: Any, checkpoint_dir: str, global_step: int
 ) -> None:
-    """Write the bundle into ``checkpoint_dir``: base weights, then manifest.
+    """Write the bundle into ``checkpoint_dir``: base, adapter, then manifest.
 
     The manifest goes last, so a directory without one is an ordinary adapter
     checkpoint, never a half-written bundle. Raises
@@ -123,19 +182,27 @@ def save_relora_training_state(
             "no LoRA base weights found to checkpoint; the model has no "
             "linear LoRA modules"
         )
+    adapter = relora_adapter_state(model)
+    if not adapter:
+        raise ReLoRACheckpointError(
+            "no LoRA adapter weights found to checkpoint; the model has no "
+            "linear LoRA modules"
+        )
     base_path = os.path.join(checkpoint_dir, RELORA_BASE_FILENAME)
     tmp_base = base_path + ".tmp"
     save_file(base, tmp_base)
     os.replace(tmp_base, base_path)
+    adapter_path = os.path.join(checkpoint_dir, RELORA_ADAPTER_FILENAME)
+    tmp_adapter = adapter_path + ".tmp"
+    save_file(adapter, tmp_adapter)
+    os.replace(tmp_adapter, adapter_path)
     manifest = {
         "format": RELORA_STATE_FORMAT,
         "version": RELORA_STATE_VERSION,
         "global_step": int(global_step),
         "policy": _policy_fields(callback.policy),
-        "base": {
-            key: {"shape": [int(dim) for dim in tensor.shape], "dtype": str(tensor.dtype)}
-            for key, tensor in base.items()
-        },
+        "base": _layout_entries(base),
+        "adapter": _layout_entries(adapter),
     }
     _atomic_write_bytes(
         os.path.join(checkpoint_dir, RELORA_STATE_FILENAME),
@@ -210,6 +277,18 @@ def validate_relora_manifest(
         ) or not isinstance(entry.get("dtype"), str):
             raise ReLoRACheckpointError(
                 f"ReLoRA training-state manifest has an invalid base entry for {key!r}"
+            )
+    adapter = manifest.get("adapter")
+    if not isinstance(adapter, dict) or not adapter:
+        raise ReLoRACheckpointError(
+            "ReLoRA training-state manifest has no adapter weights recorded"
+        )
+    for key, entry in adapter.items():
+        if not isinstance(entry, dict) or not isinstance(
+            entry.get("shape"), list
+        ) or not isinstance(entry.get("dtype"), str):
+            raise ReLoRACheckpointError(
+                f"ReLoRA training-state manifest has an invalid adapter entry for {key!r}"
             )
 
 
@@ -334,48 +413,86 @@ def read_relora_callback_state(checkpoint_dir: str, policy: Any) -> dict:
     return attributes
 
 
-def restore_relora_base(model: Any, checkpoint_dir: str, manifest: dict) -> None:
-    """Load the saved base weights into ``model`` in place, after validation.
+def _restore_state_file(
+    model: Any,
+    checkpoint_dir: str,
+    manifest: dict,
+    filename: str,
+    section: str,
+    layout: dict[str, dict[str, Any]],
+    label: str,
+) -> None:
+    """Load one saved weight file into ``model`` in place, after validation.
 
+    ``label`` is ``"base"`` or ``"adapter"`` for the error messages.
     ``load_state_dict`` copies into the existing parameters, so the optimizer
     keeps its parameter objects. Raises before touching the model when the
-    saved keys, shapes or dtypes do not match this model's LoRA base layout.
+    saved keys, shapes or dtypes do not match this model's LoRA layout.
     """
     from safetensors.torch import load_file
 
-    path = os.path.join(checkpoint_dir, RELORA_BASE_FILENAME)
+    path = os.path.join(checkpoint_dir, filename)
     if not os.path.isfile(path):
         raise ReLoRACheckpointError(
-            f"ReLoRA training-state checkpoint is missing its base weights at {path}"
+            f"ReLoRA training-state checkpoint is missing its {label} weights at {path}"
         )
     try:
         saved = load_file(path)
     except Exception as exc:  # noqa: BLE001 — safetensors raises several types
         raise ReLoRACheckpointError(
-            f"could not load ReLoRA base weights at {path}: {exc}"
+            f"could not load ReLoRA {label} weights at {path}: {exc}"
         ) from exc
-    layout = relora_base_layout(model)
-    recorded = manifest.get("base", {})
+    recorded = manifest.get(section, {})
     if set(saved) != set(recorded):
         raise ReLoRACheckpointError(
-            "ReLoRA base weights do not match the manifest: saved keys "
+            f"ReLoRA {label} weights do not match the manifest: saved keys "
             f"{sorted(saved)!r} against recorded {sorted(recorded)!r}"
         )
     if set(saved) != set(layout):
         raise ReLoRACheckpointError(
-            "ReLoRA base weights do not match this model's LoRA base layout: "
+            f"ReLoRA {label} weights do not match this model's LoRA {label} layout: "
             f"saved keys {sorted(saved)!r} against current {sorted(layout)!r}"
         )
     for key, tensor in saved.items():
         expected = layout[key]
         if [int(dim) for dim in tensor.shape] != expected["shape"]:
             raise ReLoRACheckpointError(
-                f"ReLoRA base weight {key!r} has shape "
+                f"ReLoRA {label} weight {key!r} has shape "
                 f"{tuple(tensor.shape)}, expected {tuple(expected['shape'])}"
             )
         if str(tensor.dtype) != expected["dtype"]:
             raise ReLoRACheckpointError(
-                f"ReLoRA base weight {key!r} has dtype {tensor.dtype}, "
+                f"ReLoRA {label} weight {key!r} has dtype {tensor.dtype}, "
                 f"expected {expected['dtype']}"
             )
     model.load_state_dict(saved, strict=False)
+
+
+def restore_relora_base(model: Any, checkpoint_dir: str, manifest: dict) -> None:
+    """Load the saved base weights into ``model`` in place, after validation."""
+    _restore_state_file(
+        model,
+        checkpoint_dir,
+        manifest,
+        RELORA_BASE_FILENAME,
+        "base",
+        relora_base_layout(model),
+        "base",
+    )
+
+
+def restore_relora_adapter(model: Any, checkpoint_dir: str, manifest: dict) -> None:
+    """Load the saved adapter weights into ``model`` in place, after validation.
+
+    The factors a restart re-initialized are random draws, so only the saved
+    values reproduce the run — the initial factors would silently diverge it.
+    """
+    _restore_state_file(
+        model,
+        checkpoint_dir,
+        manifest,
+        RELORA_ADAPTER_FILENAME,
+        "adapter",
+        relora_adapter_layout(model),
+        "adapter",
+    )
