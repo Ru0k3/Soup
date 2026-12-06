@@ -126,6 +126,11 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
             "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
         )
 
+    # Snapshotted after the initial arm: the missing-identity arm below
+    # deliberately deletes the manifest from checkpoint-2, so the final
+    # directory listing cannot prove the initial run wrote it.
+    checkpoint_members: list[str] = []
+    output_members: list[str] = []
     with (
         patch("soup_cli.commands.train.detect_device", lambda **kw: ("cpu", "CPU")),
         patch("soup_cli.commands.train.get_gpu_info", lambda **kw: {"memory_total": "0 GB"}),
@@ -168,6 +173,11 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
             observations[-1].update(exit_code=result.exit_code, output=result.output)
             if result.exception is not None and result.exit_code == 0:
                 raise AssertionError(f"{mode}: exit 0 with exception {result.exception!r}")
+            if mode == "initial":
+                checkpoint_members = sorted(
+                    p.name for p in (tmp_path / "out" / "checkpoint-2").iterdir()
+                )
+                output_members = sorted(p.name for p in (tmp_path / "out").iterdir())
 
     return {
         "versions": {
@@ -175,10 +185,8 @@ def _run_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
             for name in ("torch", "transformers", "peft", "trl", "accelerate")
         },
         "runs": observations,
-        "checkpoint_members": sorted(
-            p.name for p in (tmp_path / "out" / "checkpoint-2").iterdir()
-        ),
-        "output_members": sorted(p.name for p in (tmp_path / "out").iterdir()),
+        "checkpoint_members": checkpoint_members,
+        "output_members": output_members,
     }
 
 
