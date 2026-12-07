@@ -336,3 +336,72 @@ def test_attached_bom_path_is_named_as_typed(name):
         rf"Attached bom to registry entry \S+ \(\S*{re.escape(name.replace(_CONTROLS, ''))}\)", text
     )
     assert _not_shown(text)
+
+
+_MEASUREMENT = {
+    "energy_kwh": 0.125,
+    "co2_kg": 0.05,
+    "pue": 1.0,
+    "grid_intensity_g_per_kwh": 400.0,
+    "source": "meter",
+}
+
+
+def _write_measurement(name: str) -> str:
+    Path(name).write_text(json.dumps(_MEASUREMENT), encoding="utf-8")
+    return json.dumps(_MEASUREMENT)
+
+
+def test_output_aliasing_energy_is_refused_and_energy_untouched():
+    original = _write_measurement("energy.json")
+
+    result = _emit("--energy", "energy.json", "--output", "./energy.json")
+
+    assert result.exit_code == 2
+    assert (
+        "--output './energy.json' is the same file as --energy 'energy.json'; "
+        "choose a different --output" in _plain(result)
+    )
+    assert Path("energy.json").read_text(encoding="utf-8") == original
+
+
+def test_format_both_aliasing_energy_on_cdx_is_refused():
+    original = _write_measurement("report.cdx.json")
+
+    result = _emit(
+        "--format", "both", "--energy", "report.cdx.json", "--output", "report",
+    )
+
+    assert result.exit_code == 2
+    assert (
+        "--output 'report.cdx.json' is the same file as --energy 'report.cdx.json'; "
+        "choose a different --output" in _plain(result)
+    )
+    assert not Path("report.spdx.json").exists()
+    assert Path("report.cdx.json").read_text(encoding="utf-8") == original
+
+
+def test_format_both_aliasing_energy_on_spdx_writes_nothing():
+    original = _write_measurement("report.spdx.json")
+
+    result = _emit(
+        "--format", "both", "--energy", "report.spdx.json", "--output", "report",
+    )
+
+    assert result.exit_code == 2
+    assert (
+        "--output 'report.spdx.json' is the same file as --energy 'report.spdx.json'; "
+        "choose a different --output" in _plain(result)
+    )
+    assert not Path("report.cdx.json").exists()
+    assert Path("report.spdx.json").read_text(encoding="utf-8") == original
+
+
+def test_distinct_output_leaves_energy_untouched():
+    original = _write_measurement("energy_ok.json")
+
+    result = _emit("--energy", "energy_ok.json", "--output", "out.cdx.json")
+
+    assert result.exit_code == 0, (result.output, repr(result.exception))
+    assert Path("energy_ok.json").read_text(encoding="utf-8") == original
+    assert Path("out.cdx.json").exists()

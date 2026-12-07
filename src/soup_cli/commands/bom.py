@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.text import Text
 
+from soup_cli.commands._common import refuse_output_over_input
 from soup_cli.utils.bom import BomEntry, attach_energy, render_bom, write_bom
 from soup_cli.utils.energy import EnergyMeasurement
 from soup_cli.utils.paths import enforce_under_cwd_and_no_symlink
@@ -77,6 +78,29 @@ def emit_cmd(
             )
         )
         raise typer.Exit(2)
+
+    # Refuse before reading or writing anything: an --output that aliases
+    # --energy would overwrite the measurement in place (#3717). Under
+    # --format=both both derived paths are checked up front, so a collision
+    # on the second one cannot leave a partial .cdx.json behind.
+    if energy_path is not None and output is not None:
+        if fmt_lc == "both":
+            refuse_output_over_input(
+                [("--energy", energy_path)],
+                [
+                    ("--output", output + ".cdx.json"),
+                    ("--output", output + ".spdx.json"),
+                ],
+                console=console,
+                exit_code=2,
+            )
+        else:
+            refuse_output_over_input(
+                [("--energy", energy_path)],
+                [("--output", output)],
+                console=console,
+                exit_code=2,
+            )
 
     measurement = None
     if energy_path is not None:
