@@ -728,7 +728,10 @@ def run_export_check_from_factories(
     import gc
 
     _validate_min_agreement(min_agreement)
-    effective_prompts = prompts if prompts is not None else list(_DEFAULT_PROMPTS)
+    # Snapshot the prompts and hand each NLL call its own copy: a callback
+    # may reorder its batch in place, which must not reorder the stages or
+    # the caller's list (see #3724).
+    effective_prompts = list(prompts) if prompts is not None else list(_DEFAULT_PROMPTS)
     if not effective_prompts:
         raise ValueError("No prompts provided.")
 
@@ -737,7 +740,9 @@ def run_export_check_from_factories(
     base_outputs = [base_eval.generate(p) for p in effective_prompts]
     base_nll_val: Optional[float] = None
     if compute_nll and not stub and getattr(base_eval, "supports_nll", True):
-        base_nll_val = _validate_finite_nll("base", base_eval.compute_nll(effective_prompts))
+        base_nll_val = _validate_finite_nll(
+            "base", base_eval.compute_nll(list(effective_prompts))
+        )
     # Keep the base tokenizer and its prompt limit for the GGUF check in
     # pass 3: the model itself is released, the tokenizer is small.
     base_tokenizer, base_prompt_limit = _hf_prompt_tokenizer_and_limit(base_eval)
@@ -749,7 +754,9 @@ def run_export_check_from_factories(
     ref_outputs = [ref_eval.generate(p) for p in effective_prompts]
     ref_nll_val: Optional[float] = None
     if compute_nll and not stub and getattr(ref_eval, "supports_nll", True):
-        ref_nll_val = _validate_finite_nll("reference", ref_eval.compute_nll(effective_prompts))
+        ref_nll_val = _validate_finite_nll(
+            "reference", ref_eval.compute_nll(list(effective_prompts))
+        )
     del ref_eval
     gc.collect()
 
@@ -764,7 +771,9 @@ def run_export_check_from_factories(
     exp_outputs = [exp_eval.generate(p) for p in effective_prompts]
     exp_nll_val: Optional[float] = None
     if compute_nll and not stub and getattr(exp_eval, "supports_nll", True):
-        exp_nll_val = _validate_finite_nll("exported", exp_eval.compute_nll(effective_prompts))
+        exp_nll_val = _validate_finite_nll(
+            "exported", exp_eval.compute_nll(list(effective_prompts))
+        )
     # The report names the binary that ran the exported stage (GGUF runs).
     exp_llama_cli = getattr(exp_eval, "llama_cli_path", None)
     del exp_eval
@@ -822,7 +831,10 @@ def run_export_check(
     ExportCheckResult
     """
     _validate_min_agreement(min_agreement)
-    effective_prompts = prompts if prompts is not None else list(_DEFAULT_PROMPTS)
+    # Snapshot the prompts and hand each NLL call its own copy: a callback
+    # may reorder its batch in place, which must not reorder the report rows
+    # or the caller's list (see #3724).
+    effective_prompts = list(prompts) if prompts is not None else list(_DEFAULT_PROMPTS)
     if not effective_prompts:
         raise ValueError("No prompts provided.")
 
@@ -851,11 +863,17 @@ def run_export_check(
     exp_nll_val: Optional[float] = None
     if compute_nll and not stub:
         if getattr(base_eval, "supports_nll", True):
-            base_nll_val = _validate_finite_nll("base", base_eval.compute_nll(effective_prompts))
+            base_nll_val = _validate_finite_nll(
+                "base", base_eval.compute_nll(list(effective_prompts))
+            )
         if getattr(ref_eval, "supports_nll", True):
-            ref_nll_val = _validate_finite_nll("reference", ref_eval.compute_nll(effective_prompts))
+            ref_nll_val = _validate_finite_nll(
+                "reference", ref_eval.compute_nll(list(effective_prompts))
+            )
         if getattr(exp_eval, "supports_nll", True):
-            exp_nll_val = _validate_finite_nll("exported", exp_eval.compute_nll(effective_prompts))
+            exp_nll_val = _validate_finite_nll(
+                "exported", exp_eval.compute_nll(list(effective_prompts))
+            )
 
     # The report names the binary that ran the exported stage (GGUF runs).
     exp_llama_cli = getattr(exp_eval, "llama_cli_path", None)

@@ -253,6 +253,51 @@ def test_export_check_agreement_threshold_accepts_valid_range(use_factories, thr
     assert result.verdict == verdict
 
 
+@pytest.mark.parametrize("use_factories", [False, True], ids=["generators", "factories"])
+def test_nll_callback_sorting_its_batch_does_not_reorder_prompts(use_factories):
+    """An NLL callback that sorts its batch in place must not reorder the
+    comparison: every row keeps its own prompt's outputs, the verdict stays
+    NO_EVIDENCE for an inactive adapter, and the caller's list is untouched.
+    """
+    prompts = ["the longer evaluation prompt", "short"]
+    answers = {prompts[0]: "red bicycle", prompts[1]: "blue bus"}
+
+    def sorting_nll(texts):
+        texts.sort(key=len)
+        return 0.25
+
+    def stable_nll(texts):
+        sorted(texts, key=len)
+        return 0.25
+
+    base = FunctionModelEvaluator(answers.__getitem__, sorting_nll)
+    reference = FunctionModelEvaluator(answers.__getitem__, stable_nll)
+    exported = FunctionModelEvaluator(answers.__getitem__, stable_nll)
+    if use_factories:
+        result = run_export_check_from_factories(
+            base_factory=lambda: base,
+            ref_factory=lambda: reference,
+            exported_factory=lambda: exported,
+            prompts=prompts,
+        )
+    else:
+        result = run_export_check(
+            base_gen=base, ref_gen=reference, exported_gen=exported, prompts=prompts
+        )
+
+    assert result.verdict == "NO_EVIDENCE"
+    assert result.active_prompt_count == 0
+    assert [row.prompt for row in result.rows] == [
+        "the longer evaluation prompt",
+        "short",
+    ]
+    for row in result.rows:
+        assert row.base_output == answers[row.prompt]
+        assert row.ref_output == answers[row.prompt]
+        assert row.exported_output == answers[row.prompt]
+    assert prompts == ["the longer evaluation prompt", "short"]
+
+
 class TestRunExportCheck:
     def test_intact_adapter_passes(self):
         def base_gen(_prompt: str) -> str:
